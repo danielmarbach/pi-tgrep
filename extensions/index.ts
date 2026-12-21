@@ -3,12 +3,13 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { hasIndexPathOverride, loadConfig, resolveIndexPath } from "../src/config.ts";
-import { applyToolCallPolicy, watchedKey } from "../src/watched-tools.ts";
+import { applyToolCallPolicy, toolCallMayWrite, watchedKey } from "../src/watched-tools.ts";
 import { isGitIgnored } from "../src/git-ignore.ts";
 import { createGrepToolOverride } from "../src/grep-tool.ts";
 import { buildRewriteNote, isEmptyBashOutput } from "../src/rewrite-annotation.ts";
 import { repoRoot, ServerManager } from "../src/server-manager.ts";
 import { findTgrep, resetBinaryCache, status } from "../src/tgrep-client.ts";
+import { WriteTracker } from "../src/write-tracker.ts";
 
 const DECISIONS_FILE = path.join(homedir(), ".cache", "pi-tgrep", "auto-install.json");
 
@@ -38,6 +39,7 @@ export default function piTgrep(pi: ExtensionAPI) {
   // toolCallId -> rewritten provenance; session logs persist pre-rewrite args, so the
   // tool_result details stamp is the only observable trace of a translation
   const rewritten = new Map<string, { command: string; original: string }>();
+  const writes = new WriteTracker();
 
   // Positives only: a directory gets cached once its index exists; negatives are rechecked so
   // an index built later in the session is picked up.
@@ -66,7 +68,7 @@ export default function piTgrep(pi: ExtensionAPI) {
     const bin = await findTgrep(pi);
     if (!bin) return false;
     if (!toolRegistered) {
-      pi.registerTool(createGrepToolOverride(pi));
+      pi.registerTool(createGrepToolOverride(pi, { liveScan: () => writes.recent() }));
       toolRegistered = true;
     }
     return true;
@@ -123,15 +125,24 @@ export default function piTgrep(pi: ExtensionAPI) {
       : undefined;
     // The policy resolves the index for the command's effective cwd (after any leading `cd`),
     // so `cd /repo && grep …` searches repo's index, not the session repo's.
-    const context = cfg.bashPolicy === "translate" ? { cwd: ctx.cwd, resolveIndex: shellIndexPath, isIgnored: shellIsIgnored } : undefined;
+    const context = cfg.bashPolicy === "translate"
+      ? { cwd: ctx.cwd, resolveIndex: shellIndexPath, isIgnored: shellIsIgnored, liveScan: writes.recent() }
+      : undefined;
+    const mayWrite = toolCallMayWrite(event.toolName, input, cfg.watchedTools);
     const result = await applyToolCallPolicy(event.toolName, input, cfg.bashPolicy, cfg.watchedTools, context);
     if (result.action === "block") return { block: true, reason: result.reason };
+    if (mayWrite) writes.begin(event.toolCallId);
     if (result.action === "rewrite" && original !== undefined && typeof input.command === "string") {
       rewritten.set(event.toolCallId, { command: input.command, original });
     }
     if (result.action === "allow" && result.warned) {
       ctx.ui.notify("pi-tgrep: shell grep bypasses the tgrep index; prefer the grep tool", "warning");
     }
+  });
+
+  // Blocked and aborted calls skip tool_result, so a write ends here.
+  pi.on("tool_execution_end", async (event) => {
+    writes.end(event.toolCallId);
   });
 
   pi.on("tool_result", async (event) => {
@@ -150,6 +161,7 @@ export default function piTgrep(pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {
     sessionSeq++;
     rewritten.clear();
+    writes.clear();
     ctx.ui.setStatus("tgrep", undefined);
     await manager.shutdown();
   });

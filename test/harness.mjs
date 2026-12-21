@@ -338,11 +338,12 @@ async function runWatchedToolsTests() {
   assert.equal(r.action, "allow");
   assert.equal(input.code, heredoc);
 
-  // A grep after a heredoc is translated; the heredoc body is kept byte for byte.
+  // A grep after a heredoc is translated; the heredoc body is kept byte for byte, and the file it
+  // just wrote is searched live.
   input = { language: "shell", code: "cat > f <<EOF\n<hi> it's\nEOF\ngrep -rl foo src" };
   r = await applyToolCallPolicy("ctx_execute", input, "translate", watched, IDX);
   assert.equal(r.action, "rewrite");
-  assert.equal(input.code, "cat > f <<EOF\n<hi> it's\nEOF\ntgrep search --index-path '/repo/.tgrep' --hidden -l foo src");
+  assert.equal(input.code, "cat > f <<EOF\n<hi> it's\nEOF\ntgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -l foo src");
 
   // Piping into grep runs unchanged, heredoc or not.
   const heredocThenPipe = "cat > a.csproj <<'EOF'\n<Project Sdk=\"x\">\nEOF\ndotnet build 2>&1 | grep -E \"warning\" | sort -u";

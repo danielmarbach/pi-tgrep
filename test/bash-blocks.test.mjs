@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { applyBashPolicy } from "../src/bash-policy.ts";
+import { applyBashPolicy, commandMayWrite } from "../src/bash-policy.ts";
+
+const IDX = { indexPath: "/repo/.tgrep" };
 
 async function policyCase(command, mode, expect, context) {
   const result = await applyBashPolicy(command, mode, context);
@@ -444,9 +446,9 @@ async function runMultiLineTests() {
     action: "rewrite",
     command: "while read l; do echo $l; done < in.txt\ntgrep search --index-path '/repo/.tgrep' --hidden -n foo src",
   }, IDX);
-  await policyCase("server &\ngrep -rn foo src", "translate", {
+  await policyCase("sleep 5 &\ngrep -rn foo src", "translate", {
     action: "rewrite",
-    command: "server &\ntgrep search --index-path '/repo/.tgrep' --hidden -n foo src",
+    command: "sleep 5 &\ntgrep search --index-path '/repo/.tgrep' --hidden -n foo src",
   }, IDX);
   await policyCase("sleep 1 && grep foo . &\necho done", "translate", { action: "block" }, IDX);
   await policyCase("cat < in.txt | grep foo", "translate", { action: "allow" }, IDX);
@@ -489,7 +491,7 @@ async function runReviewRegressionTests() {
   }, IDX);
   await policyCase("npm run rg-server &\ngrep -rn foo src", "translate", {
     action: "rewrite",
-    command: "npm run rg-server &\ntgrep search --index-path '/repo/.tgrep' --hidden -n foo src",
+    command: "npm run rg-server &\ntgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -n foo src",
   }, IDX);
   // Assignment prefixes keep their quoting; an unquoted ~ still expands.
   await policyCase("FOO='a b' grep -rn foo src", "translate", {
@@ -743,6 +745,53 @@ async function runTildeTests() {
   console.log("tilde tests ok");
 }
 
+async function runWriteOrderingTests() {
+  // The server can answer from content cached before a write, so a search after one scans live.
+  await policyCase("sed -i '' s/a/b/ f && grep -rn foo .", "translate", {
+    action: "rewrite",
+    command: "sed -i '' s/a/b/ f && tgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -n foo .",
+  }, IDX);
+  await policyCase("printf x > f; grep -rn foo .", "translate", {
+    action: "rewrite",
+    command: "printf x > f; tgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -n foo .",
+  }, IDX);
+  await policyCase("git checkout main && rg -n foo src", "translate", {
+    action: "rewrite",
+    command: "git checkout main && tgrep search --no-index -g '!.git' -g '!.tgrep' -n foo src",
+  }, IDX);
+  await policyCase("sed -i '' s/a/b/ f; echo \"$(grep -rc foo .)\"", "translate", {
+    action: "rewrite",
+    command: "sed -i '' s/a/b/ f; echo \"$(tgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -c --include-zero foo .)\"",
+  }, IDX);
+  // A search before the write, or after commands that only read, keeps the index.
+  await policyCase("grep -rn foo . && sed -i '' s/a/b/ f", "translate", {
+    action: "rewrite",
+    command: "tgrep search --index-path '/repo/.tgrep' --hidden -n foo . && sed -i '' s/a/b/ f",
+  }, IDX);
+  await policyCase("git status && ls src 2>/dev/null; cat f | head -1 && grep -rn foo .", "translate", {
+    action: "rewrite",
+    command: "git status && ls src 2>/dev/null; cat f | head -1 && tgrep search --index-path '/repo/.tgrep' --hidden -n foo .",
+  }, IDX);
+  await policyCase("cd src && grep -rn foo .", "translate", {
+    action: "rewrite",
+    command: "cd src && tgrep search --index-path '/repo/.tgrep' --hidden -n foo .",
+  }, IDX);
+  // A write just before this command, outside of it, is the caller's to report.
+  await policyCase("grep -rn foo .", "translate", {
+    action: "rewrite",
+    command: "tgrep search --no-index -g '!.git' -g '!.tgrep' --hidden -n foo .",
+  }, { ...IDX, liveScan: true });
+
+  for (const command of ["grep -rn foo .", "cat a | head -2", "ls 2>/dev/null", "find . -name x", "git log -1 && git diff", "cd src && pwd"]) {
+    assert.equal(commandMayWrite(command), false, `read-only: ${command}`);
+  }
+  for (const command of ["sed -i '' s/a/b/ f", "echo x > f", "npm test", "find . -name x -delete", "git checkout main", "cat a | tee b", "echo $(touch f)"]) {
+    assert.equal(commandMayWrite(command), true, `may write: ${command}`);
+  }
+  console.log("write ordering tests ok");
+}
+
+await runWriteOrderingTests();
 await runShellExpansionAllowTests();
 await runShellExpansionTranslateTests();
 await runSubstitutionPassThroughTests();

@@ -10,6 +10,13 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+### Fixed
+
+- A search right after a file changed no longer returns the file's old contents. The tgrep
+  server can lag behind a write, so a search later in the same shell command than a write
+  (`sed -i … && grep -rn …`), or within 3 seconds of an `edit`, `write` or file-changing shell
+  call, scans the files directly instead of asking the index.
+
 ### Changed
 
 - Built and tested against pi 1.10 (previously pi 0.85). The `grep` tool override uses the tool

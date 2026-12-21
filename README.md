@@ -244,6 +244,13 @@ The `grep` tool also recovers from common model mistakes, adding only notices an
   `-F`/`fgrep` maps to `-F`; `-P`/`--perl-regexp` maps to tgrep's `-P` (PCRE2).
 - During a from-scratch index build the tgrep server answers from an empty index, so searches
   temporarily use ripgrep until `Indexing: complete`, favoring correctness over speed.
+- The server learns about file changes from its watcher and can answer from the old contents for
+  a moment after a write. So a search scans the files directly (`--no-index`, skipping `.git/` and
+  `.tgrep/` as the index does) when it runs later in the same shell command than something that
+  may write files, or within 3 seconds of an `edit`, `write` or shell tool call that may have
+  written. Shell commands count as writes unless they are known to only read (`cat`, `ls`,
+  `sed` without `-i`, `git status`/`log`/`diff`, searches, …) and redirect nowhere but
+  `/dev/null` or another descriptor.
 
 ## Validation
 
