@@ -6,7 +6,7 @@ import { hasIndexPathOverride, loadConfig, resolveIndexPath } from "../src/confi
 import { applyToolCallPolicy, toolCallMayWrite, watchedKey } from "../src/watched-tools.ts";
 import { isGitIgnored } from "../src/git-ignore.ts";
 import { createGrepToolOverride } from "../src/grep-tool.ts";
-import { buildRewriteNote, isEmptyBashOutput } from "../src/rewrite-annotation.ts";
+import { buildRewriteNote, isEmptyBashOutput, withoutBrokenPipe } from "../src/rewrite-annotation.ts";
 import { repoRoot, ServerManager } from "../src/server-manager.ts";
 import { findTgrep, resetBinaryCache, status } from "../src/tgrep-client.ts";
 import { WriteTracker } from "../src/write-tracker.ts";
@@ -151,11 +151,12 @@ export default function piTgrep(pi: ExtensionAPI) {
     rewritten.delete(event.toolCallId);
     if (!isBashToolResult(event)) return;
     const details = { ...(event.details ?? {}), engine: "tgrep", command: stamp.command, original: stamp.original };
-    if (event.isError || isEmptyBashOutput(event.content)) {
+    const content = withoutBrokenPipe(event.content);
+    if (event.isError || isEmptyBashOutput(content)) {
       const note = buildRewriteNote(stamp.command, stamp.original);
-      return { details, content: [...event.content, { type: "text", text: note }] };
+      return { details, content: [...content, { type: "text", text: note }] };
     }
-    return { details };
+    return content === event.content ? { details } : { details, content };
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {

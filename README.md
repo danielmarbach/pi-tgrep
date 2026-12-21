@@ -244,6 +244,10 @@ The `grep` tool also recovers from common model mistakes, adding only notices an
   `-F`/`fgrep` maps to `-F`; `-P`/`--perl-regexp` maps to tgrep's `-P` (PCRE2).
 - During a from-scratch index build the tgrep server answers from an empty index, so searches
   temporarily use ripgrep until `Indexing: complete`, favoring correctness over speed.
+- When a reader such as `head` closes the pipe early, grep is stopped quietly by `SIGPIPE`, but
+  tgrep prints `tgrep: Broken pipe (os error 32)`. That line is removed from the output of
+  translated bash commands; other tgrep errors stay, and under `set -o pipefail` the command still
+  fails (exit 2 where grep's is 141).
 - The server learns about file changes from its watcher and can answer from the old contents for
   a moment after a write. So a search scans the files directly (`--no-index`, skipping `.git/` and
   `.tgrep/` as the index does) when it runs later in the same shell command than something that
