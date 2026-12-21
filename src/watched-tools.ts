@@ -5,7 +5,7 @@ import {
   encodeJsStringLiteralContent,
   scanJsStringLiteral,
 } from "./js-strings.ts";
-import { applyBashPolicy, BLOCK_REASON, FAMILY_PATTERN, type PolicyContext } from "./bash-policy.ts";
+import { applyBashPolicy, BLOCK_REASON, commandMayWrite, FAMILY_PATTERN, type PolicyContext } from "./bash-policy.ts";
 
 export const DEFAULT_WATCHED_TOOLS = ["bash", "ctx_execute", "ctx_execute_file", "ctx_batch_execute"];
 
@@ -93,6 +93,25 @@ async function applyJsChildProcessGuard(code: string, mode: BashPolicyMode, cont
     }
   }
   return changed ? { action: "rewrite", code } : { action: "allow" };
+}
+
+/** Whether a tool call may change files the tgrep index covers; unknown tools are assumed not to. */
+export function toolCallMayWrite(toolName: string, input: Record<string, unknown> | undefined, watchedTools: string[] = DEFAULT_WATCHED_TOOLS): boolean {
+  if (toolName === "edit" || toolName === "write") return true;
+  const key = watchedKey(toolName, watchedTools);
+  if (!key || !input) return false;
+  if (key === "ctx_batch_execute") {
+    const commands = Array.isArray(input.commands) ? input.commands : [];
+    return commands.some((entry) => {
+      const command = (entry as { command?: unknown } | null)?.command;
+      return typeof command === "string" && commandMayWrite(command);
+    });
+  }
+  if (key === "ctx_execute" || key === "ctx_execute_file") {
+    if (input.language !== "shell") return true;
+    return typeof input.code === "string" && commandMayWrite(input.code);
+  }
+  return typeof input.command === "string" && commandMayWrite(input.command);
 }
 
 export async function applyToolCallPolicy(

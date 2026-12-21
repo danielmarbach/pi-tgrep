@@ -10,6 +10,21 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+### Fixed
+
+- A search right after a file changed no longer returns the file's old contents. The tgrep
+  server can lag behind a write, so a search later in the same shell command than a write
+  (`sed -i … && grep -rn …`), or within 3 seconds of an `edit`, `write` or file-changing shell
+  call, scans the files directly instead of asking the index.
+- A shell grep with `/dev/null` as a file operand (`grep -n x /dev/null file`, often used to force
+  file name prefixes) runs unchanged instead of failing with `tgrep: Not a directory`. A
+  `2>/dev/null` redirect is still translated.
+- A translated shell search piped into a reader that stops early (`grep … | head -5`) no longer
+  shows `tgrep: Broken pipe (os error 32)` next to the matches, nor, with a server running,
+  `Server unavailable or incompatible (Broken pipe …)`; grep stops quietly there too.
+  Other tgrep errors are still shown, and under `set -o pipefail` the command still fails, as
+  grep's does.
+
 ### Changed
 
 - Built and tested against pi 1.10 (previously pi 0.85). The `grep` tool override uses the tool

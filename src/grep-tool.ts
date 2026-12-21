@@ -18,6 +18,7 @@ import { isGitIgnored } from "./git-ignore.ts";
 import { hasIndexPathOverride, resolveIndexPath } from "./config.ts";
 import { findTgrep, status } from "./tgrep-client.ts";
 import { repoRoot } from "./server-manager.ts";
+import { LIVE_SCAN_ARGS } from "./write-tracker.ts";
 
 const grepSchema = Type.Object({
   pattern: Type.String({ description: "Search pattern (regex or literal string)" }),
@@ -96,9 +97,11 @@ function isInsideRoot(root: string, target: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-export function buildTgrepArgs(params: GrepParams, searchPath: string, index?: TgrepSpawnIndex): string[] {
+export function buildTgrepArgs(params: GrepParams, searchPath: string, index?: TgrepSpawnIndex, liveScan = false): string[] {
   const args = ["--json", "--line-number", "--color=never", "--hidden"];
-  if (index?.indexDirExists && isInsideRoot(index.root, searchPath)) {
+  if (liveScan) {
+    args.push(...LIVE_SCAN_ARGS);
+  } else if (index?.indexDirExists && isInsideRoot(index.root, searchPath)) {
     args.push("--index-path", resolveIndexPath(index.root));
   }
   if (index?.searchPathIgnored) args.push("--no-ignore-parent");
@@ -118,6 +121,7 @@ function runSearch(
   effectiveLimit: number,
   signal: AbortSignal | undefined,
   index?: TgrepSpawnIndex,
+  liveScan = false,
 ): Promise<SearchOutcome> {
   return new Promise((resolve) => {
     const outcome: SearchOutcome = {
@@ -130,7 +134,7 @@ function runSearch(
     };
     let child: ChildProcess;
     try {
-      const args = [...buildTgrepArgs(params, searchPaths[0], index), ...searchPaths.slice(1)];
+      const args = [...buildTgrepArgs(params, searchPaths[0], index, liveScan), ...searchPaths.slice(1)];
       child = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       outcome.spawnError = error instanceof Error ? error : new Error(String(error));
@@ -308,7 +312,12 @@ function describeSearchFailure(outcome: SearchOutcome): string {
   return reason ?? `tgrep exited with code ${outcome.code}`;
 }
 
-export function createGrepToolOverride(pi: ExtensionAPI): ToolDefinition<typeof grepSchema> {
+export interface GrepToolOptions {
+  /** Whether files changed so recently that the index server may still serve old contents. */
+  liveScan?: () => boolean;
+}
+
+export function createGrepToolOverride(pi: ExtensionAPI, options: GrepToolOptions = {}): ToolDefinition<typeof grepSchema> {
   return {
     name: "grep",
     label: "grep",
@@ -366,14 +375,15 @@ export function createGrepToolOverride(pi: ExtensionAPI): ToolDefinition<typeof 
       } catch {}
 
       const spawnIndex = index && searchPaths.every((p) => isInsideRoot(index.root, p)) ? index : undefined;
-      let outcome = await runSearch(bin, params, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex);
+      const liveScan = options.liveScan?.() ?? false;
+      let outcome = await runSearch(bin, params, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex, liveScan);
       if (outcome.aborted) throw new Error("Operation aborted");
       let regexFallback = false;
       let repairedPattern: string | undefined;
       if (outcome.code === 2 && !params.literal && REGEX_ERROR.test(outcome.stderr)) {
         const repaired = repairRegex(params.pattern);
         if (repaired !== params.pattern) {
-          const repairedOutcome = await runSearch(bin, { ...params, pattern: repaired }, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex);
+          const repairedOutcome = await runSearch(bin, { ...params, pattern: repaired }, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex, liveScan);
           if (repairedOutcome.aborted) throw new Error("Operation aborted");
           if (!searchFailed(repairedOutcome) && repairedOutcome.matchCount > 0) {
             outcome = repairedOutcome;
@@ -382,7 +392,7 @@ export function createGrepToolOverride(pi: ExtensionAPI): ToolDefinition<typeof 
           }
         }
         if (!regexFallback) {
-          const literalOutcome = await runSearch(bin, { ...params, literal: true }, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex);
+          const literalOutcome = await runSearch(bin, { ...params, literal: true }, searchPaths, ctx.cwd, effectiveLimit, signal, spawnIndex, liveScan);
           if (literalOutcome.aborted) throw new Error("Operation aborted");
           if (!searchFailed(literalOutcome)) {
             outcome = literalOutcome;

@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { breToEre, ereBracketsPortable } from "./bre.ts";
 import type { BashPolicyMode } from "./config.js";
+import { LIVE_SCAN_ARGS } from "./write-tracker.ts";
 
 export interface PolicyContext {
   /** Direct index directory override (tests, or callers that already resolved it). */
@@ -13,6 +14,8 @@ export interface PolicyContext {
   resolveIndex?: (cwd: string) => Promise<string | undefined>;
   /** Whether `operand` (relative to `cwd`, or absolute) is an existing git-ignored path inside a repo. */
   isIgnored?: (cwd: string, operand: string) => Promise<boolean>;
+  /** Files changed moments before this command, so searches must skip the index (its server may still serve old contents). */
+  liveScan?: boolean;
 }
 
 export type BashPolicyAction = 
@@ -1184,6 +1187,7 @@ async function policySegment(
   pipeFed: boolean,
   isIgnored: ((operand: string) => Promise<boolean>) | undefined,
   cwd: string | undefined,
+  liveScan: boolean,
 ): Promise<SegmentResult> {
   const { cmd, suffix } = splitRedirect(segment);
   const tokens = tokenizeDetailed(cmd);
@@ -1216,6 +1220,8 @@ async function policySegment(
   const hasPattern = translation.patternFlag || translation.positionals.length > 0;
   const operands = translation.patternFlag ? translation.positionals : translation.positionals.slice(1);
   if (!hasPattern) return { kind: "verbatim" };
+  // grep reads a device such as /dev/null as a file, often just to force file name prefixes; tgrep fails on it.
+  if (operands.some((p) => p.text.startsWith("/dev/"))) return { kind: "verbatim" };
   if (operands.length === 0) {
     // Without a path, rg and grep -r search the working directory; any other grep reads stdin.
     if (pipeFed || (bin !== "rg" && !translation.recursive)) return { kind: "verbatim" };
@@ -1236,7 +1242,9 @@ async function policySegment(
     translation.tokens.unshift({ text: "-H" });
   }
   const allPathsRelative = paths.every((p) => !p.startsWith("/") && !p.startsWith("~"));
-  if (indexPath && !hasIndexPath && allPathsRelative) {
+  if (liveScan) {
+    if (!translation.tokens.some((t) => t.text === "--no-index")) rendered.push(...LIVE_SCAN_ARGS.map((a) => emitToken(a, a.startsWith("!"))));
+  } else if (indexPath && !hasIndexPath && allPathsRelative) {
     rendered.push("--index-path", emitToken(indexPath, true));
   }
   if (
@@ -1283,6 +1291,66 @@ function cwdAfterCd(part: string, cwd: Cwd): Cwd | undefined {
   return cwd === null ? null : path.resolve(cwd, text);
 }
 
+const READ_ONLY_COMMANDS = new Set([
+  "cd", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "ls", "sort", "uniq", "cut", "tr", "nl",
+  "file", "stat", "which", "type", "true", "false", "test", "[", "[[", "date", "basename", "dirname",
+  "realpath", "readlink", "diff", "cmp", "jq", "column", "less", "more", "od", "hexdump", "xxd", "seq",
+  "sleep", "set", "case", "read", "export", "local", "unset", "shift", "exit", "return", "break", "continue", ":", "tgrep", "for", "done", "fi", "esac", "}", "awk", "sed", "find", "git",
+]);
+const READ_ONLY_GIT = new Set([
+  "status", "log", "diff", "show", "ls-files", "ls-tree", "rev-parse", "rev-list", "grep", "blame", "describe",
+  "shortlog", "cat-file", "merge-base", "branch", "tag", "remote", "fetch", "config", "add", "reflog",
+]);
+const FIND_WRITE_ACTIONS = /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/;
+const HARMLESS_REDIRECT_TARGET = /^(&?\d+|&-|\/dev\/(null|stdout|stderr|tty))$/;
+
+/** Whether a redirect in `suffix` (from splitRedirect) writes to a file. */
+function redirectWrites(suffix: string): boolean {
+  for (const match of suffix.matchAll(/(?:^|[^<])(>>?|>\||&>>?)\s*([^\s;|&)]+|&\d+|&-)/g)) {
+    if (!HARMLESS_REDIRECT_TARGET.test(match[2]!)) return true;
+  }
+  return false;
+}
+
+/** Whether a command part may change files, judged conservatively: anything not known to only read counts. */
+function segmentMayWrite(part: string, substitutions: Substitution[]): boolean {
+  if (substitutions.some((sub) => commandMayWrite(sub.body))) return true;
+  const { cmd, suffix } = splitRedirect(part);
+  if (redirectWrites(suffix)) return true;
+  const tokens = tokenizeDetailed(cmd);
+  if (!tokens) return true;
+  const { rest } = stripPrefixes(tokens);
+  // A case arm's pattern (`a)`, `*)`) precedes the command it runs.
+  if (rest.length > 1 && !rest[0]!.quoted && /^[^(]*\)$/.test(rest[0]!.text)) rest.shift();
+  const words = rest.map((t) => (t.quoted ? t.text : t.text.replace(/\)+$/, ""))).filter((w) => w !== "");
+  const bin = words[0];
+  if (bin === undefined || isGrepFamilyBinary(bin)) return false;
+  if (!READ_ONLY_COMMANDS.has(bin)) return true;
+  const args = words.slice(1);
+  switch (bin) {
+    case "sed":
+      return args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"));
+    case "awk":
+      return args.some((a) => a === "-i" || a.startsWith("--include"));
+    case "find":
+      return args.some((a) => FIND_WRITE_ACTIONS.test(a));
+    case "git": {
+      let i = 0;
+      while (i < args.length && args[i]!.startsWith("-")) i += args[i] === "-C" || args[i] === "-c" ? 2 : 1;
+      return !READ_ONLY_GIT.has(args[i] ?? "");
+    }
+    default:
+      return false;
+  }
+}
+
+/** Whether running `command` may change files the tgrep index covers. */
+export function commandMayWrite(command: string): boolean {
+  const scanned = scanPipeline(command);
+  if (scanned.kind === "block") return true;
+  return scanned.parts.some((part, i) => segmentMayWrite(part, scanned.substitutions[i]!));
+}
+
 function isGrepFamilyCommand(part: string): boolean {
   const tokens = tokenizeDetailed(splitRedirect(part).cmd);
   if (!tokens) return FAMILY_PATTERN.test(part);
@@ -1305,6 +1373,7 @@ async function applySubstitutionPolicy(
   mode: BashPolicyMode,
   context: PolicyContext | undefined,
   cwd: Cwd,
+  liveScan: boolean,
 ): Promise<{ kind: "block"; reason: string } | { kind: "ok"; part: string; changed: boolean }> {
   // The index can't be located without knowing the directory, so run as-is.
   if (cwd === null && mode !== "block") return { kind: "ok", part, changed: false };
@@ -1312,7 +1381,7 @@ async function applySubstitutionPolicy(
   let changed = false;
   for (const sub of [...substitutions].reverse()) {
     if (!FAMILY_PATTERN.test(sub.body)) continue;
-    const inner = await applyBashPolicy(sub.body, mode, { ...context, cwd: cwd ?? undefined });
+    const inner = await applyBashPolicy(sub.body, mode, { ...context, cwd: cwd ?? undefined, liveScan });
     if (inner.action === "block") return { kind: "block", reason: inner.reason };
     if (inner.action !== "rewrite") continue;
     // A backtick body is unescaped by the shell first, so its text isn't what was scanned.
@@ -1355,14 +1424,17 @@ export async function applyBashPolicy(
   const cwds: Cwd[] = [context?.cwd ?? process.cwd()];
   const rendered: string[] = [];
   let changed = false;
+  let wroteBefore = context?.liveScan ?? false;
   for (let i = 0; i < parts.length; i++) {
     let part = parts[i]!;
+    const liveScan = wroteBefore;
+    wroteBefore ||= segmentMayWrite(part, scanned.substitutions[i]!);
     const startDepth = i > 0 ? scanned.depths[i - 1]! : 0;
     const depth = startDepth + (/^\s*(\(+)/.exec(part)?.[1]!.length ?? 0);
     for (let d = startDepth + 1; d <= depth; d++) cwds[d] = cwds[startDepth]!;
     cwds.length = depth + 1;
     const cwd: Cwd = cwds[depth]!;
-    const substituted = await applySubstitutionPolicy(part, scanned.substitutions[i]!, mode, context, cwd);
+    const substituted = await applySubstitutionPolicy(part, scanned.substitutions[i]!, mode, context, cwd, liveScan);
     if (substituted.kind === "block") {
       const where = command.includes("\n") ? ` (in: ${part.trim().slice(0, 120)})` : "";
       return { action: "block", reason: `${substituted.reason}${where}` };
@@ -1396,6 +1468,7 @@ export async function applyBashPolicy(
         separators[i - 1] === "|",
         segmentCwd !== null && isIgnored ? (operand) => isIgnored(segmentCwd, operand) : undefined,
         cwd ?? undefined,
+        liveScan || scanned.substitutions[i]!.some((sub) => commandMayWrite(sub.body)),
       );
     }
     switch (result.kind) {

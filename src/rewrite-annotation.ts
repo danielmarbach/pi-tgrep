@@ -24,3 +24,14 @@ export function isEmptyBashOutput(content: readonly TextLike[]): boolean {
 export function buildRewriteNote(command: string, original: string): string {
   return `[pi-tgrep] ran \`${truncateCommand(command)}\` in place of \`${truncateCommand(original)}\``;
 }
+
+// tgrep reports a reader that closed early (`| head`) as an error, and with a server as the server
+// failing, where grep just stops quietly (microsoft/tgrep#242). Rust keeps this text English.
+const BROKEN_PIPE_LINE =
+  /^(?:tgrep: Broken pipe \(os error 32\)|Server unavailable or incompatible \(Broken pipe \(os error 32\)\), falling back to local index)\r?\n?/gm;
+
+/** The content without tgrep's broken-pipe diagnostics, or the same array if there were none. */
+export function withoutBrokenPipe<T extends TextLike>(content: T[]): T[] {
+  if (!content.some((c) => c.type === "text" && c.text?.match(BROKEN_PIPE_LINE))) return content;
+  return content.map((c) => (c.type === "text" && c.text ? { ...c, text: c.text.replace(BROKEN_PIPE_LINE, "") } : c));
+}

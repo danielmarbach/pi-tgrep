@@ -116,12 +116,12 @@ test("blocked bash commands leave no stamp", async () => {
 });
 
 test("compound command stamps the rewritten full command", async () => {
-  const { event, res } = await toolCall("p6", "bash", { command: "grep foo .; rm x" });
+  const { event, res } = await toolCall("p6", "bash", { command: "grep foo .; wc -l x" });
   assert.equal(res, undefined, "compound with a translatable search part must not block");
-  assert.equal(event.input.command, `tgrep search --index-path '${IDX_PATH}' --hidden foo .; rm x`);
+  assert.equal(event.input.command, `tgrep search --index-path '${IDX_PATH}' --hidden foo .; wc -l x`);
   const patch = await toolResult("p6", "bash", undefined);
   assert.deepEqual(patch, {
-    details: { engine: "tgrep", command: `tgrep search --index-path '${IDX_PATH}' --hidden foo .; rm x`, original: "grep foo .; rm x" },
+    details: { engine: "tgrep", command: `tgrep search --index-path '${IDX_PATH}' --hidden foo .; wc -l x`, original: "grep foo .; wc -l x" },
   });
   console.log("compound stamp ok");
 });
