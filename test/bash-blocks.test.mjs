@@ -791,6 +791,24 @@ async function runWriteOrderingTests() {
   console.log("write ordering tests ok");
 }
 
+async function runDeviceOperandTests() {
+  // grep reads /dev/null as an empty file (and it forces file name prefixes); tgrep fails on it.
+  await policyCase("grep -n x /dev/null", "translate", { action: "allow" }, IDX);
+  await policyCase("grep -n x /dev/null README.md", "translate", { action: "allow" }, IDX);
+  await policyCase("rg -n x /dev/null src", "translate", { action: "allow" }, IDX);
+  await policyCase("cat f | grep -c x - /dev/null; grep -rn y .", "translate", {
+    action: "rewrite",
+    command: "cat f | grep -c x - /dev/null; tgrep search --index-path '/repo/.tgrep' --hidden -n y .",
+  }, IDX);
+  // As a redirect target /dev/null is not an operand.
+  await policyCase("grep x README.md 2>/dev/null", "translate", {
+    action: "rewrite",
+    command: "tgrep search --index-path '/repo/.tgrep' --hidden x README.md 2>/dev/null",
+  }, IDX);
+  console.log("device operand tests ok");
+}
+
+await runDeviceOperandTests();
 await runWriteOrderingTests();
 await runShellExpansionAllowTests();
 await runShellExpansionTranslateTests();

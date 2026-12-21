@@ -16,6 +16,9 @@ pi-tgrep — what changed for them, not how it was implemented internally.
   server can lag behind a write, so a search later in the same shell command than a write
   (`sed -i … && grep -rn …`), or within 3 seconds of an `edit`, `write` or file-changing shell
   call, scans the files directly instead of asking the index.
+- A shell grep with `/dev/null` as a file operand (`grep -n x /dev/null file`, often used to force
+  file name prefixes) runs unchanged instead of failing with `tgrep: Not a directory`. A
+  `2>/dev/null` redirect is still translated.
 
 ### Changed
 

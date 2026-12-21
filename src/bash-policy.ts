@@ -1220,6 +1220,8 @@ async function policySegment(
   const hasPattern = translation.patternFlag || translation.positionals.length > 0;
   const operands = translation.patternFlag ? translation.positionals : translation.positionals.slice(1);
   if (!hasPattern) return { kind: "verbatim" };
+  // grep reads a device such as /dev/null as a file, often just to force file name prefixes; tgrep fails on it.
+  if (operands.some((p) => p.text.startsWith("/dev/"))) return { kind: "verbatim" };
   if (operands.length === 0) {
     // Without a path, rg and grep -r search the working directory; any other grep reads stdin.
     if (pipeFed || (bin !== "rg" && !translation.recursive)) return { kind: "verbatim" };

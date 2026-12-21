@@ -294,6 +294,11 @@ BATTERY.push(
   { cmd: "grep -rnE 'foo\\|bar' src --include='*.cs'" },
   { cmd: "grep -rnF 'foo\\|bar' src --include='*.cs'" },
   { cmd: "grep -rn 'foo\\|bar' src --include='*.cs' | wc -l" },
+  // tgrep fails on a device operand, which grep reads as an empty file; it also forces file name prefixes.
+  { cmd: "grep -n needle /dev/null", verbatim: true },
+  { cmd: "grep -n needle /dev/null docs/notes.txt", verbatim: true },
+  { cmd: "grep -rn needle docs /dev/null", verbatim: true },
+  { cmd: "grep -n needle docs/notes.txt 2>/dev/null" },
 );
 for (const pattern of BRE_CONVERTIBLE) BATTERY.push({ cmd: `grep -rn '${pattern}' src --include='*.cs'` });
 for (const pattern of BRE_UNCONVERTIBLE) BATTERY.push({ cmd: `grep -rn '${pattern}' src --include='*.cs'`, verbatim: true });
