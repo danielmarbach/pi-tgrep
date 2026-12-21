@@ -6,7 +6,7 @@ import {
   truncateLine,
   type AgentToolResult,
   type ExtensionAPI,
-  type ExtensionContext,
+  type ExtensionToolContext,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -324,7 +324,7 @@ export function createGrepToolOverride(pi: ExtensionAPI): ToolDefinition<typeof 
       params: GrepParams,
       signal: AbortSignal | undefined,
       onUpdate: ((partial: AgentToolResult<unknown>) => void) | undefined,
-      ctx: ExtensionContext,
+      ctx: ExtensionToolContext,
     ): Promise<AgentToolResult<unknown>> {
       const effectiveLimit = Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT));
       const resolvedPaths = await resolveSearchPaths(ctx.cwd, params.path);
