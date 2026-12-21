@@ -10,6 +10,8 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
 ### Fixed
 
 - A search right after a file changed no longer returns the file's old contents. The tgrep
