@@ -10,6 +10,11 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+### Changed
+
+- Built and tested against pi 1.10 (previously pi 0.85). The `grep` tool override uses the tool
+  execution context pi 1.x passes to tools.
+
 ## [0.6.0] - 2026-11-22
 
 ### Fixed
