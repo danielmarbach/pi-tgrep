@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -72,15 +72,39 @@ test("under pipefail a search cut short by head fails quietly, like grep", async
   assert.notEqual(translated.code, 0, "a search cut short must not turn into success");
 });
 
+test("with a server, the closed pipe is not reported as the server failing", async () => {
+  const server = spawn("tgrep", ["serve", "."], { cwd: dir, stdio: "ignore" });
+  try {
+    for (let i = 0; i < 50 && !/Indexing:\s*complete/.test(spawnSync("tgrep", ["status", "."], { cwd: dir, encoding: "utf8" }).stdout); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    const command = "grep -r Tests . | head -1";
+    const native = runShell(command);
+    const translated = await viaExtension(command);
+    assert.deepEqual({ text: translated.text, code: translated.code }, native, translated.command);
+  } finally {
+    server.kill();
+  }
+});
+
 test("other tgrep errors stay visible", async () => {
   const id = `p${++seq}`;
   const input = { command: "grep -rn x missing-dir | head -1" };
   for (const h of handlers.tool_call) await h({ type: "tool_call", toolCallId: id, toolName: "bash", input }, ctx);
-  const text = "tgrep: Not a directory (os error 20)\ntgrep: Broken pipe (os error 32)\n";
+  const text = [
+    "Server unavailable or incompatible (connection refused), falling back to local index",
+    "Server unavailable or incompatible (Broken pipe (os error 32)), falling back to local index",
+    "tgrep: Not a directory (os error 20)",
+    "tgrep: Broken pipe (os error 32)",
+    "",
+  ].join("\n");
   let content = [{ type: "text", text }];
   for (const h of handlers.tool_result) {
     const patch = await h({ type: "tool_result", toolCallId: id, toolName: "bash", input, content, details: undefined, isError: false }, ctx);
     if (patch?.content) content = patch.content;
   }
-  assert.equal(content.map((c) => c.text).join(""), "tgrep: Not a directory (os error 20)\n");
+  assert.equal(
+    content.map((c) => c.text).join(""),
+    "Server unavailable or incompatible (connection refused), falling back to local index\ntgrep: Not a directory (os error 20)\n",
+  );
 });
