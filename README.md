@@ -136,7 +136,7 @@ pi install git:github.com/danielmarbach/pi-tgrep
 pi install npm:@danielmarbach/pi-tgrep
 ```
 
-Requires the `tgrep` binary (`brew install tgrep`, or cargo from the tgrep repo). If it is
+Requires Node.js 22.19 or newer, as pi itself, and the `tgrep` binary (`brew install tgrep`, or cargo from the tgrep repo). If it is
 missing, pi-tgrep offers to install it via Homebrew once (see `PI_TGREP_AUTO_INSTALL`).
 
 For development, skip the install and load it directly:

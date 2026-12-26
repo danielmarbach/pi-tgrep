@@ -2,5 +2,12 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "Types follow the oldest supported Node.js, so newer APIs fail the typecheck",
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "<23"
+    }
   ]
 }
