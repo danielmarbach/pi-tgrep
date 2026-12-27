@@ -10,6 +10,8 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-27
+
 ### Changed
 
 - States its supported Node.js versions: 22.19 and newer, as pi does.
