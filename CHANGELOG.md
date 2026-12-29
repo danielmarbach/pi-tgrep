@@ -10,6 +10,15 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+### Changed
+
+- Steps aside automatically when another extension runs the tools remotely, such as
+  [pi-boat](https://github.com/danielmarbach/pi-boat) in a boat session, so `PI_TGREP_DISABLED=1`
+  is no longer needed with `pi --boat`. The remote extension emits `pi:tools-remote` on
+  `pi.events` with `{ active: true, source }`; pi-tgrep then registers no `grep` tool, starts no
+  tgrep server or index for the local checkout, and leaves shell grep commands unchanged. If the
+  announcement arrives after startup, it stops a server it started and withdraws its `grep` tool.
+
 ## [0.7.1] - 2026-12-27
 
 ### Changed

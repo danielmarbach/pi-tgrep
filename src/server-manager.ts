@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TgrepConfig } from "./config.ts";
@@ -48,10 +48,30 @@ async function ensureGitExclude(root: string): Promise<void> {
   } catch {}
 }
 
+function exited(child: ChildProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+  if (exited(child)) return true;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(exited(child));
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
 export class ServerManager {
   private pi: ExtensionAPI;
   private cfg: TgrepConfig;
   private roots = new Set<string>();
+  private spawned = new Map<string, ChildProcess>();
 
   constructor(pi: ExtensionAPI, cfg: TgrepConfig) {
     this.pi = pi;
@@ -63,27 +83,43 @@ export class ServerManager {
     return hasIndexPathOverride() ? resolveIndexPath(root) : undefined;
   }
 
-  async ensureRunning(root: string): Promise<TgrepStatus> {
+  async ensureRunning(root: string, cancelled?: () => boolean): Promise<TgrepStatus> {
     const indexDir = this.indexDir(root);
     let st = await status(this.pi, root, indexDir);
+    if (cancelled?.()) return st;
     if (st.kind === "server") return st;
     const bin = await findTgrep(this.pi);
-    if (!bin) return st;
+    if (!bin || cancelled?.()) return st;
     await ensureGitExclude(root);
+    if (cancelled?.()) return st;
     const args = ["serve", root, ...this.cfg.serveArgs];
     if (this.cfg.indexPath) args.push("--index-path", resolveIndexPath(root));
+    let child: ChildProcess;
     try {
-      const child = spawn(bin, args, { cwd: root, detached: true, stdio: "ignore" });
+      child = spawn(bin, args, { cwd: root, detached: true, stdio: "ignore" });
       child.unref();
     } catch {
       return st;
     }
     this.roots.add(root);
+    this.spawned.set(root, child);
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
+      if (cancelled?.() || !this.roots.has(root)) {
+        await this.stop(root);
+        return await status(this.pi, root, indexDir);
+      }
       await sleep(250);
+      if (cancelled?.() || !this.roots.has(root)) {
+        await this.stop(root);
+        return await status(this.pi, root, indexDir);
+      }
       st = await status(this.pi, root, indexDir);
       if (st.kind === "server") return st;
+    }
+    if (cancelled?.() || !this.roots.has(root)) {
+      await this.stop(root);
+      return await status(this.pi, root, indexDir);
     }
     return st;
   }
@@ -119,25 +155,48 @@ export class ServerManager {
   }
 
   async stop(root: string): Promise<boolean> {
+    const child = this.spawned.get(root);
+    this.spawned.delete(root);
     this.roots.delete(root);
-    return stopServer(this.pi, root, this.indexDir(root));
+    let stopped = await stopServer(this.pi, root, this.indexDir(root));
+    if (child && !exited(child)) {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      if (!(await waitForExit(child, 3_000))) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        await waitForExit(child, 1_000);
+      }
+      stopped = true;
+      await stopServer(this.pi, root, this.indexDir(root)).catch(() => false);
+    }
+    return stopped;
   }
 
-  async reindex(root: string): Promise<string> {
+  async reindex(root: string, cancelled?: () => boolean): Promise<string> {
+    if (cancelled?.()) return "not run: another extension runs the tools remotely";
     const indexDir = this.indexDir(root);
     await this.stop(root);
+    if (cancelled?.()) return "stopped: another extension runs the tools remotely";
     const args = ["index", root];
     if (indexDir) args.push("--index-path", indexDir);
     const res = await this.pi.exec("tgrep", args, { timeout: 600_000 });
-    await this.ensureRunning(root);
-    return res.code === 0 ? `reindexed ${root}` : `index failed: ${res.stderr.trim().slice(0, 300)}`;
+    if (cancelled?.()) return "stopped: another extension runs the tools remotely";
+    if (res.code !== 0) return `index failed: ${res.stderr.trim().slice(0, 300)}`;
+    await this.ensureRunning(root, cancelled);
+    if (cancelled?.()) return "stopped: another extension runs the tools remotely";
+    return `reindexed ${root}`;
+  }
+
+  async stopSpawned(): Promise<void> {
+    for (const root of [...this.roots]) {
+      await this.stop(root);
+    }
   }
 
   async shutdown(): Promise<void> {
-    if (this.cfg.scope !== "session") return;
-    for (const root of this.roots) {
-      await stopServer(this.pi, root, this.indexDir(root));
-    }
-    this.roots.clear();
+    if (this.cfg.scope === "session") await this.stopSpawned();
   }
 }

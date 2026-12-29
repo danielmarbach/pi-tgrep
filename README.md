@@ -122,6 +122,14 @@ path into the fast one and closes the side doors.
    with a one-time offer to `brew install tgrep`). Index still building falls back to ripgrep
    so results are never silently incomplete. Server dead falls back to tgrep's own on-disk
    index.
+5. **Steps aside when tools run elsewhere**: another extension that runs the shell and file
+   tools remotely (for example [pi-boat](https://github.com/danielmarbach/pi-boat) in a boat
+   session) emits `pi:tools-remote` on `pi.events` with `{ active: true, source: "<name>" }`
+   when its session starts, and `{ active: false, source: "<name>" }` when it ends. pi-tgrep
+   then registers no `grep` tool, starts no server or index for the local checkout, and leaves
+   shell grep commands unchanged. If the announcement arrives after startup, it stops a server
+   it started and withdraws its `grep` tool. This replaces `PI_TGREP_DISABLED=1` for sessions
+   with pi-boat.
 
 ## Install
 
@@ -151,7 +159,7 @@ All configuration is via environment variables.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PI_TGREP_DISABLED` | – | `1` disables the extension entirely |
+| `PI_TGREP_DISABLED` | – | `1` disables the extension entirely (sessions whose tools run remotely, such as `pi --boat`, make pi-tgrep step aside on its own) |
 | `PI_TGREP_AUTO_INSTALL` | `ask` | `ask` \| `never` \| `always`: brew install when tgrep is missing; `ask` prompts once and remembers (`~/.cache/pi-tgrep/auto-install.json`) |
 | `PI_TGREP_BASH_POLICY` | `translate` | `translate` (translate scan segments in pipelines, block the rest) \| `block` (block all grep-family shell use) \| `warn` (allow, notify) \| `off` |
 | `PI_TGREP_WATCH_TOOLS` | – | additional tool names to watch, comma-separated, additive to the default set (`bash`, `ctx_execute`, `ctx_execute_file`, `ctx_batch_execute`); names match bare or `namespace__name` |

@@ -28,6 +28,9 @@ function makePi() {
     registerTool(tool) {
       this.tools.push(tool);
     },
+    getAllTools() {
+      return [];
+    },
     registerCommand() {},
     async exec(command, args, options = {}) {
       try {
@@ -89,6 +92,7 @@ async function grepTool(pattern) {
 
 before(async () => {
   await emit("session_start", { type: "session_start" });
+  await emit("resources_discover", { type: "resources_discover" });
   assert.ok(pi.tools.some((t) => t.name === "grep"), "grep tool must be registered");
   // Let the server cache the old contents.
   const warm = await bash("grep -rn version .");
