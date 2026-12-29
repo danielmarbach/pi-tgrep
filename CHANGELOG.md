@@ -10,6 +10,8 @@ pi-tgrep — what changed for them, not how it was implemented internally.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Changed
 
 - Steps aside automatically when another extension runs the tools remotely, such as
